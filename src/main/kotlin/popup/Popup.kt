@@ -1,6 +1,8 @@
 package popup
 
 import Preferences
+import diagnostics.Diagnostics
+import initializeApis
 import api.JiraApi
 import api.TogglApi
 import api.models.LogWorkInput
@@ -35,13 +37,21 @@ class Popup {
     private lateinit var settings: Preferences
 
     private val myEmailAddresses = hashMapOf<String, String>() // jira url to mail
+    private var loadJob: Job? = null
+    private var renderJob: Job? = null
     private var submitting = false
     private val logs = mutableListOf<WorkLog>()
     private var issuesCheckboxes: List<Element>? = null
 
     fun main() {
-        GlobalScope.launch(Dispatchers.Default) {
-            settings = withContext(Dispatchers.Main) { AppPreferences.getPreferences() }
+        (document.getElementById("diagnostics") as HTMLButtonElement).onclick = { Diagnostics.download() }
+        GlobalScope.launch {
+            settings = try {
+                Diagnostics.request("load settings") { initializeApis() }
+            } catch (e: dynamic) {
+                showError(readError("load settings", e))
+                return@launch
+            }
             val lastStart = localStorage.getItem("jiggl.last-date")
             val startDate = if (settings.jumpToToday || lastStart.isNullOrEmpty()) Date() else Date(lastStart)
             startPicker.valueAsDate = startDate
@@ -95,32 +105,49 @@ class Popup {
     private suspend fun setUserData() {
         val statusDiv = document.getElementById("jira-status") as HTMLDivElement
         val urls = (listOf(settings.jiraUrl) + settings.jiraServers.map { it.second }).distinct()
-        urls.forEach { jiraUrl ->
-            try {
-                JiraApi.getUserData(jiraUrl).let { jiraUser ->
-                    myEmailAddresses.put(jiraUrl, jiraUser.emailAddress)
-                    statusDiv.append {
-                        div {
-                            span(classes = "jira-host") { text(jiraUrl.toHost()) }
-                            text(" ${jiraUser.displayName} (${jiraUser.emailAddress})")
-                        }
+        coroutineScope {
+            urls.forEachIndexed { index, jiraUrl ->
+                val row = document.createElement("div")
+                statusDiv.appendChild(row)
+                launch {
+                    val account = try {
+                        val user = Diagnostics.request("Jira account ${index + 1}") { JiraApi.getUserData(jiraUrl, it) }
+                        myEmailAddresses[jiraUrl] = user.emailAddress
+                        "${user.displayName} (${user.emailAddress})"
+                    } catch (e: dynamic) {
+                        readError("load Jira account", e)
                     }
-                }
-            } catch (e: dynamic) {
-                console.warn("Failed to load Jira user from $jiraUrl", e)
-                statusDiv.append {
-                    div {
+                    row.append {
                         span(classes = "jira-host") { text(jiraUrl.toHost()) }
-                        text(" not logged in")
+                        span { text(" $account") }
                     }
                 }
             }
         }
     }
 
+    private fun showError(message: String) {
+        document.getElementById("error")?.apply {
+            textContent = message
+            addClass("error")
+        }
+    }
+
+    private fun readError(action: String, e: dynamic): String = when (e) {
+        is TimeoutCancellationException -> "Could not $action within 30 seconds."
+        is ResponseException -> "Could not $action (HTTP ${e.response.status.value})."
+        else -> "Could not $action."
+    }
+
     private fun fetchEntries() {
-        val startDate = startPicker.valueAsDate as Date
-        var endDate = endPicker.valueAsDate as Date
+        loadJob?.cancel()
+        renderJob?.cancel()
+        submit.disabled = true
+        logs.clear()
+        document.getElementById("toggl-entries")?.textContent = ""
+        issuesCheckboxes = null
+        val startDate = startPicker.valueAsDate as? Date ?: return
+        var endDate = endPicker.valueAsDate as? Date ?: return
         localStorage.setItem("jiggl.last-date", startDate.toISOString())
         localStorage.setItem("jiggl.last-end-date", endDate.toISOString())
         document.getElementById("error")?.apply {
@@ -131,13 +158,15 @@ class Popup {
         // to get also the end date from Toggl
         endDate = endDate.addDays(1)
 
-        logs.clear()
-        GlobalScope.launch {
+        loadJob = GlobalScope.launch {
             // Toggl returns entries in UTC timezone so we need to filter them to match user`s timezone.
-            val entries = TogglApi.getTimeEntries(startDate, endDate)
-                .filter { it.start.isBefore(endDate) && !it.start.isBefore(startDate) }.reversed()
-
-            entries.forEach { entry ->
+            val entries = try {
+                Diagnostics.request("Toggl entries") { TogglApi.getTimeEntries(startDate, endDate, it) }
+            } catch (e: dynamic) {
+                if (isActive) showError(readError("load Toggl entries", e))
+                return@launch
+            }
+            entries.filter { it.start.isBefore(endDate) && !it.start.isBefore(startDate) }.reversed().forEach { entry ->
                 val tmpLog = WorkLog.fromTemplate(entry.description, settings.togglTemplate)
 
                 var log = logs.find {
@@ -189,7 +218,7 @@ class Popup {
                 }
             }
 
-            renderEntries()
+            if (logs.isEmpty()) renderEntries() else filterEntries(searchBox.value)
         }
     }
 
@@ -215,15 +244,18 @@ class Popup {
                             timeSpentSeconds = log.timeSpentInt,
                             started = log.started
                         )
-                        val status = withTimeoutOrNull(30_000L) {
-                            JiraApi.logWork(getJiraForIssue(log.issue), log.issue, input)
+                        val status = Diagnostics.request("submit worklog") { attempt ->
+                            JiraApi.logWork(getJiraForIssue(log.issue), log.issue, input, attempt).also {
+                                attempt.record("HTTP ${it.value}")
+                            }
                         }
                         when {
-                            status == null -> "No confirmation after 30 seconds. Check the Jira worklog before retrying."
                             status == HttpStatusCode.NotFound -> "Jira could not find this issue (404)."
                             !status.isSuccess() -> "Jira returned ${status.value} ${status.description}."
                             else -> null
                         }
+                    } catch (e: TimeoutCancellationException) {
+                        "No confirmation after 30 seconds. Check the Jira worklog before retrying."
                     } catch (e: dynamic) {
                         "Could not confirm the worklog. ${e?.message ?: "Request failed."} Check Jira before retrying."
                     }
@@ -297,7 +329,7 @@ class Popup {
 
     }
 
-    private suspend fun renderEntries() {
+    private suspend fun renderEntries() = coroutineScope {
         submit.disabled = true
         val table = document.create.tbody()
 
@@ -376,11 +408,13 @@ class Popup {
             val resultCell = (document.getElementById("result-${log.id}") as? HTMLElement)
             resultCell?.classList?.add("loading")
             if (!log.hidden) {
-                val job = GlobalScope.launch {
+                val job = launch {
                     val jiraUrl = getJiraForIssue(log.issue)
                     try {
-                        JiraApi.getWorklog(jiraUrl, log.issue).worklogs.forEach { worklog ->
-                            if (myEmailAddresses[jiraUrl] == worklog.author.emailAddress) {
+                        val existing = Diagnostics.request("check Jira worklogs") { JiraApi.getWorklog(jiraUrl, log.issue, it) }
+                        val myEmail = myEmailAddresses[jiraUrl]
+                        existing.worklogs.forEach { worklog ->
+                            if (myEmail != null && myEmail == worklog.author.emailAddress) {
                                 val diff = abs(floor(worklog.timeSpentSeconds / 60f) - floor(log.timeSpentInt / 60f))
                                 if (worklog.started.toDDMMYY() == log.started.toDDMMYY() && diff == 0f && worklog.comment == log.comment) {
                                     (document.getElementById("result-${log.id}") as HTMLElement).apply {
@@ -400,9 +434,13 @@ class Popup {
                                 }
                             }
                         }
-                    } catch (e: ResponseException) {
-                        if (e.response.status == HttpStatusCode.NotFound) {
-                            resultCell?.parentElement?.classList?.toggle("red")
+                    } catch (e: dynamic) {
+                        if (isActive) {
+                            resultCell?.textContent = "Unchecked"
+                            if (e is ResponseException && e.response.status == HttpStatusCode.NotFound) {
+                                resultCell?.parentElement?.classList?.add("red")
+                            }
+                            showError(readError("check existing worklogs for ${log.issue}", e))
                         }
                     }
                 }
@@ -413,7 +451,7 @@ class Popup {
             }
         }
         jobs.joinAll()
-        submit.disabled = submitting
+        submit.disabled = submitting || logs.isEmpty()
     }
 
     private fun onIssueCheckChanged(element: HTMLInputElement) {
@@ -438,7 +476,9 @@ class Popup {
             it.hidden = !regex.containsMatchIn(it.issue)
         }
 
-        GlobalScope.launch {
+        renderJob?.cancel()
+        if (logs.isEmpty()) return
+        renderJob = GlobalScope.launch {
             renderEntries()
         }
     }

@@ -1,6 +1,7 @@
 package api
 
 import api.models.TogglTimeEntry
+import diagnostics.Diagnostics
 import api.models.TogglTimeEntryList
 import api.models.TogglUserData
 import io.ktor.client.HttpClient
@@ -60,12 +61,12 @@ object TogglApi {
      * @param startDate Start date in ISO format.
      * @param endDate End date in ISO format.
      */
-    suspend fun getTimeEntries(startDate: Date, endDate: Date): List<TogglTimeEntry> =
-        client.get {
+    suspend fun getTimeEntries(startDate: Date, endDate: Date, attempt: Diagnostics.Attempt): List<TogglTimeEntry> =
+        attempt.read<TogglTimeEntryList>(client.get {
             url {
                 encodedPath = "/api/v9/me/time_entries?start_date=${startDate.toISOString()}&end_date=${endDate.toISOString()}"
             }
-        }.body<TogglTimeEntryList>().items
+        }).items
 
     /**
      * Get toggl user data.

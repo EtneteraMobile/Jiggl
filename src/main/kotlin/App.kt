@@ -6,23 +6,31 @@ import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import options.Options
 import popup.Popup
-import kotlinx.browser.window
 
 fun main() = App().run()
 
 class App {
 
     fun run() {
+        val path = js("self.location.pathname") as String
+        if (path == "/html/popup.html") {
+            Popup().main()
+            return
+        }
         GlobalScope.launch(Dispatchers.Main) {
-            val prefs = AppPreferences.getPreferences()
-            JiraApi.init(prefs.jiraUrl)
-            TogglApi.init(prefs.togglApiToken)
+            initializeApis()
 
-            when (window.location.pathname) {
+            when (path) {
                 "/_generated_background_page.html" -> Background().main()
-                "/html/popup.html" -> Popup().main()
                 "/html/options.html" -> Options().main()
             }
         }
     }
+}
+
+suspend fun initializeApis(): Preferences {
+    val prefs = AppPreferences.getPreferences()
+    JiraApi.init(prefs.jiraUrl)
+    TogglApi.init(prefs.togglApiToken)
+    return prefs
 }

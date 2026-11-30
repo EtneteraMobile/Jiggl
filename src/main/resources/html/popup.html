@@ -4,7 +4,7 @@
     <head>
         <title>Jiggl</title>
         <script type="text/javascript" src="/js/browser-polyfill.js"></script>
-        <script type="text/javascript" src="/Jiggl.js"></script>
+        <script type="text/javascript" defer src="/Jiggl.js"></script>
         <script type="text/javascript" src="/js/redraw.js"></script>
         <link href="/css/style.css" rel="stylesheet" type="text/css">
         <link href="/css/fontawesome.min.css" rel="stylesheet" type="text/css">
@@ -68,6 +68,7 @@
         <button id="submit" disabled>Log work to JIRA</button>
         <br />
         <p id="error" role="alert"></p>
+        <button id="diagnostics" type="button">Download diagnostics</button><br>
         <i>Logging repeatedly will add new time logs for the same JIRA task, instead of overwriting the old log. So log only once per Toggl entry.</i>
     </body>
 

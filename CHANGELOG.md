@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-11-30
+### Added
+- Download diagnostics from the popup to share request timings, outcomes, and Jira tab selection for the current session.
+
+### Fixed
+- Loading settings, Toggl entries, Jira accounts, and existing worklogs now reports failures and times out after 30 seconds per request.
+
 ## [0.5.1] - 2026-11-27
 ### Fixed
 - Worklog submission shows the affected issue and error when Jira rejects a request or fails to confirm it within 30 seconds. Jiggl skips suspended Jira tabs and avoids automatically resending an unconfirmed worklog.

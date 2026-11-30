@@ -1,10 +1,10 @@
 package api
 
+import diagnostics.Diagnostics
 import api.models.JiraUser
 import api.models.LogWorkInput
 import api.models.JiraWorklog
 import io.ktor.client.HttpClient
-import io.ktor.client.call.*
 import io.ktor.client.engine.js.Js
 import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.client.plugins.*
@@ -57,19 +57,20 @@ object JiraApi {
     /**
      * Returns JIRA user info.
      */
-    suspend fun getUserData(serverHost: String): JiraUser =
-        client.get {
+    suspend fun getUserData(serverHost: String, attempt: Diagnostics.Attempt): JiraUser =
+        attempt.read(client.get {
+            expectSuccess = true
             url {
                 protocol = Url(serverHost).protocol
                 host = Url(serverHost).host
                 encodedPath = "/rest/api/2/myself"
             }
-        }.body()
+        })
 
     /**
      * Logs work to Jira.
      */
-    suspend fun logWork(serverHost: String, issue: String, log: LogWorkInput): HttpStatusCode {
+    suspend fun logWork(serverHost: String, issue: String, log: LogWorkInput, attempt: Diagnostics.Attempt): HttpStatusCode {
         val base = Url(serverHost)
         val pattern = "${base.protocol.name}://${base.host}/*"
         val body = Json.encodeToString(LogWorkInput.serializer(), log)
@@ -77,17 +78,23 @@ object JiraApi {
         // Try to use a content script on an open Jira tab for same-origin POST
         val qi = js("({})")
         qi.url = arrayOf(pattern)
+        attempt.record("query matching tabs")
         val tabs = try {
             query(qi).await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: dynamic) {
+            attempt.record("tab query failed")
             emptyArray()
         }
 
         val availableTabs = tabs.filter { it.id != null && it.discarded != true && it.frozen != true }
-        val tabId = (availableTabs.firstOrNull { it.active == true } ?: availableTabs.firstOrNull())?.id
+        attempt.record("matching=${tabs.size} active=${tabs.count { it.active == true }} " +
+            "frozen=${tabs.count { it.frozen == true }} discarded=${tabs.count { it.discarded == true }}")
+        val tab = availableTabs.firstOrNull { it.active == true } ?: availableTabs.firstOrNull()
+        val tabId = tab?.id
         if (tabId != null) {
+            attempt.record("send via tab index=${tabs.indexOf(tab)}")
             val msg = js("({})")
             msg.type = "jiggl/logWork"
             msg.issue = issue
@@ -101,11 +108,13 @@ object JiraApi {
                 // A missing content script cannot have issued a POST. Other failures may occur after delivery.
                 val message = e?.message as? String
                 if (message?.contains("Receiving end does not exist") != true) throw e
+                attempt.record("tab has no receiver")
             }
         }
 
         // Fallback: direct cross-origin fetch (works in Chrome; may 403 in Firefox)
         val url = "${base.protocol.name}://${base.host}/rest/api/latest/issue/$issue/worklog"
+        attempt.record("send via direct fetch")
         val headers = Headers()
         headers.append("Content-Type", "application/json")
         headers.append("X-Atlassian-Token", "no-check")
@@ -118,12 +127,13 @@ object JiraApi {
     /**
      * Gets worklog for given Jira task.
      */
-    suspend fun getWorklog(serverHost: String, issue: String): JiraWorklog =
-        client.get {
+    suspend fun getWorklog(serverHost: String, issue: String, attempt: Diagnostics.Attempt): JiraWorklog =
+        attempt.read(client.get {
+            expectSuccess = true
             url {
                 protocol = Url(serverHost).protocol
                 host = Url(serverHost).host
                 encodedPath = "/rest/api/latest/issue/$issue/worklog"
             }
-        }.body()
+        })
 }
