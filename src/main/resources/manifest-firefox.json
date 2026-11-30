@@ -1,10 +1,9 @@
 {
   "name": "Jiggl (Jira & Toggl Tools)",
   "description": "Jiggl allows an easy integration between Jira and Toggl.",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "permissions": [
-    "storage",
-    "tabs"
+    "storage"
   ],
   "host_permissions": [
     "https://api.track.toggl.com/*",

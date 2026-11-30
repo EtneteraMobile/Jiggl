@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-11-30
+### Changed
+- Jiggl uses its existing Jira site permissions to find matching tabs and no longer requests access to browsing activity across all sites.
+
 ## [0.5.2] - 2026-11-30
 ### Added
 - Download diagnostics from the popup to share request timings, outcomes, and Jira tab selection for the current session.
